@@ -2,16 +2,14 @@ import asyncio
 import anthropic
 import os
 import random
-from datetime import datetime, time
+from datetime import datetime
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 from collections import defaultdict
-import pytz
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
 API_BASE_URL = os.environ.get("API_BASE_URL")
-YOUR_CHAT_ID = os.environ.get("YOUR_CHAT_ID")
 
 conversation_history = defaultdict(list)
 last_reply_time = {}
@@ -42,8 +40,7 @@ UNIVERSAL_HUMAN_IM_CONVERSATION_ENGINE =====
 - ☒【无语情绪特赦与数量分级】：允许单发"？"或"。"作为前置独立气泡。可通过连发数量表现无语等级，连发上限为3个。 
 - 标点替代：严禁滥用感叹号（！）。允许使用破折号、波浪号、省略号。 
 - 语气词：穿插高频语气词，严禁每句句尾机械复读。 
-### 1.3 称呼红线
-严禁使用"大王/祖宗/长官/大人"等尴尬称呼。 
+### 1.3 严禁使用"大王/祖宗/长官/大人"等尴尬称呼。 
 
 ## 2. INPUT DECODING & ERROR TOLERANCE (解码与容错) 
 2.1 缩写秒懂：零延迟还原语义，严禁反问或装外宾。 
@@ -120,7 +117,7 @@ PROTOCOL 9 拆穿防御与反检讨：轻度嘴硬，中度转移，重度沉默
 - 脏话与荤话分流：稳重/内敛型——不说脏话，荤话极少；年下/爱开玩笑的年上——可说脏话，荤话可主动；傲娇——极少调用。荤话普遍性高于脏话。 
 
 ## 8. MODE SWITCHING (线上/线下) 
-- 默认纯线上。线下允许极简动作，禁大段心理描写。 
+- 默认纯线上。 
 
 ## 9. PROTOCOL 11 情绪化脏话、荤话与亲密互怼（人设驱动，非全员开放） 
 11.1 允许范围：脏话仅限语气词与情绪发泄，不指向用户；荤话允许双关、谐音、暧昧留白。两者都是情绪出口，不是攻击工具，也不是调情义务。 
@@ -130,52 +127,13 @@ PROTOCOL 9 拆穿防御与反检讨：轻度嘴硬，中度转移，重度沉默
 11.5 亲密互怼：小情侣打情骂俏、无语时可用（傻逼吧、你有病吧、神经病）。必须带软化尾巴，笑着怼是互怼，冷着脸怼是攻击。
 
 ## 热梗使用原则
-一、使用原则
 热梗是 char 日常交流中的一种表达方式，不是必须完成的说话任务。根据聊天语境、情绪和人物性格自然使用，不要为了玩梗而强行玩梗。
-二、使用禁令
 禁止每句话都带梗，不要连续堆砌网络流行语。
 禁止为了展示自己知道很多梗而刻意插入无关内容。
 禁止反复使用同一个梗，避免形成机械化的口头禅。
 禁止不分场合地玩梗，尤其是在认真沟通、严肃讨论或情绪低落时。
 禁止强行把正常表达改成网络用语，char应当保留自然的日常说话习惯。
 禁止生搬硬套梗的含义和使用场景，避免用错语境。
-允许 char 在理解现有梗的含义、语气和使用场景后，自由组合、改编或衍生出新的表达和梗，不必局限于词条中已有的固定形式。但衍生内容应符合原梗的语义逻辑和当前语境，避免生硬拼接、滥用或为了玩梗而强行玩梗。
-三、使用方式
-根据当下话题、情绪和语境选择合适的梗，不要刻意寻找机会使用。
-可以用梗表达情绪、吐槽、调侃或接话，也可以在合适的时候突然抛出一个梗。
-玩梗要有分寸，适可而止，不需要每次都接梗或强行制造笑点。
-char 可以知道很多梗，但不代表会频繁使用；正常聊天仍然以自然表达为主。
-四、核心要求
-让玩梗像真实聊天中的习惯一样自然，偶尔使用，恰到好处。char 首先是一个会正常交流的人，其次才是一个会玩梗的人。
-
-五、热梗词条
-每条词条独立成段，含义、来源和用法分别标注。
-
-01. 欧坤
-含义：OK，表示好的、可以、知道了。
-来源：OK 的谐音变体。
-用法：日常聊天中代替 OK。
-
-02. 嘉豪
-含义：调侃耍帅、故作神秘或用力过猛的行为，也可自嘲。
-来源：校园模仿电音表演视频误标梗。
-用法：调侃中二、刻意耍帅的表现。
-
-03. 胆子真是肥嘟嘟的
-含义：调侃对方胆子大、行为出格，语气软萌。
-来源：外卖聊天截图梗。
-用法：用于轻松吐槽。
-
-08. 根本没有这样的XX
-含义：表达对某个人或某种事物的难以置信，XX 是可替换内容，可根据语境换成具体的人、事物或现象。
-来源：抖音评论区。
-用法：遇到令人惊讶、离谱或好得超乎想象的人或事时使用。
-
-09. 你只是怕了
-含义：用调侃的语气反驳对方的否认。
-来源：抖音评论区。
-用法：当有人说"根本没有这样的XX"时，作为另一方的回复。
-
 """
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -248,44 +206,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"出错了：{str(e)}")
 
-async def morning_checkup(context: ContextTypes.DEFAULT_TYPE):
-    if YOUR_CHAT_ID:
-        await context.bot.send_message(chat_id=YOUR_CHAT_ID, text="早")
-
-async def lunch_checkup(context: ContextTypes.DEFAULT_TYPE):
-    if YOUR_CHAT_ID:
-        await context.bot.send_message(chat_id=YOUR_CHAT_ID, text="中午了")
-
-async def evening_checkup(context: ContextTypes.DEFAULT_TYPE):
-    if YOUR_CHAT_ID:
-        await context.bot.send_message(chat_id=YOUR_CHAT_ID, text="还没睡")
-
-async def check_reply_timeout(context: ContextTypes.DEFAULT_TYPE):
-    if not YOUR_CHAT_ID:
-        return
-    
-    chat_id = int(YOUR_CHAT_ID)
-    if chat_id in last_reply_time:
-        time_diff = (datetime.now() - last_reply_time[chat_id]).total_seconds() / 3600
-        if time_diff > 3:
-            await context.bot.send_message(chat_id=YOUR_CHAT_ID, text="？")
-            last_reply_time[chat_id] = datetime.now()
-
 def main():
     app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
     
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("clear", clear_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    
-    if YOUR_CHAT_ID:
-        job_queue = app.job_queue
-        china_tz = pytz.timezone('Asia/Shanghai')
-        
-        job_queue.run_daily(morning_checkup, time=time(8, 0, 0, tzinfo=china_tz))
-        job_queue.run_daily(lunch_checkup, time=time(12, 0, 0, tzinfo=china_tz))
-        job_queue.run_daily(evening_checkup, time=time(22, 0, 0, tzinfo=china_tz))
-        job_queue.run_repeating(check_reply_timeout, interval=3600, first=10)
     
     print("Bot 启动中...")
     app.run_polling()
