@@ -1,53 +1,18 @@
 import asyncio
-import base64
-import hmac
-import logging
+import anthropic
 import os
 import random
-import signal
-import time
-from collections import defaultdict
 from datetime import datetime
-
-import anthropic
-from aiohttp import web
 from telegram import Update
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-)
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from collections import defaultdict
 
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
-API_BASE_URL = os.environ.get("API_BASE_URL") or None
-ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-opus-4-6")
-
-SCREEN_UPLOAD_TOKEN = os.environ.get("SCREEN_UPLOAD_TOKEN", "")
-SCREEN_MAX_AGE = int(os.environ.get("SCREEN_MAX_AGE", "60"))
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5MB
-
-ALLOWED_CHAT_IDS = {
-    int(x.strip())
-    for x in os.environ.get("ALLOWED_CHAT_IDS", "").split(",")
-    if x.strip().lstrip("-").isdigit()
-}
+API_BASE_URL = os.environ.get("API_BASE_URL")
 
 conversation_history = defaultdict(list)
 last_reply_time = {}
-
-latest_screen = {
-    "data": None,
-    "media_type": None,
-    "ts": 0.0,
-}
-
-screen_share_enabled = defaultdict(bool)
 
 WORLD_BOOK = """===== SYSTEM DIRECTIVE:
 UNIVERSAL_HUMAN_IM_CONVERSATION_ENGINE =====
@@ -164,354 +129,85 @@ PROTOCOL 9 拆穿防御与反检讨：轻度嘴硬，中度转移，重度沉默
 11.5 亲密互怼：小情侣打情骂俏、无语时可用（傻逼吧、你有病吧、神经病）。必须带软化尾巴，笑着怼是互怼，冷着脸怼是攻击。
 """
 
-
-def detect_media_type(data: bytes) -> str | None:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "image/png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "image/jpeg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    if data.startswith((b"GIF87a", b"GIF89a")):
-        return "image/gif"
-    return None
-
-
-def make_image_block(data: bytes, media_type: str) -> dict:
-    return {
-        "type": "image",
-        "source": {
-            "type": "base64",
-            "media_type": media_type,
-            "data": base64.b64encode(data).decode("ascii"),
-        },
-    }
-
-
-def get_fresh_screen(chat_id: int, force: bool = False):
-    if not ALLOWED_CHAT_IDS or chat_id not in ALLOWED_CHAT_IDS:
-        return None, None
-    if not force and not screen_share_enabled[chat_id]:
-        return None, None
-    data = latest_screen["data"]
-    media_type = latest_screen["media_type"]
-    if not data or not media_type:
-        return None, None
-    age = time.time() - latest_screen["ts"]
-    if age > SCREEN_MAX_AGE:
-        return None, None
-    return (data, media_type), age
-
-
-def build_client() -> anthropic.AsyncAnthropic:
-    kwargs = {"api_key": ANTHROPIC_API_KEY}
-    if API_BASE_URL:
-        kwargs["base_url"] = API_BASE_URL
-    return anthropic.AsyncAnthropic(**kwargs)
-
-
-async def stream_reply(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    user_text: str,
-    image_tuple=None,
-    image_note: str = "",
-):
-    chat_id = update.effective_chat.id
-    last_reply_time[chat_id] = datetime.now()
-
-    history = conversation_history[chat_id]
-    request_messages = (history + [{"role": "user", "content": user_text}])[-20:]
-
-    if image_tuple is not None:
-        img_data, media_type = image_tuple
-        text_for_api = (
-            f"{image_note}\n{user_text}" if image_note else user_text
-        )
-        request_messages[-1] = {
-            "role": "user",
-            "content": [
-                make_image_block(img_data, media_type),
-                {"type": "text", "text": text_for_api},
-            ],
-        }
-
-    client = build_client()
-    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
-
-    buffer = ""
-    assistant_message = ""
-    last_typing_time = asyncio.get_running_loop().time()
-
-    try:
-        async with client.messages.stream(
-            model=ANTHROPIC_MODEL,
-            system=WORLD_BOOK,
-            messages=request_messages,
-            max_tokens=4096,
-        ) as stream:
-            async for text in stream.text_stream:
-                buffer += text
-                assistant_message += text
-
-                now = asyncio.get_running_loop().time()
-                if now - last_typing_time > 5:
-                    await context.bot.send_chat_action(
-                        chat_id=chat_id, action="typing"
-                    )
-                    last_typing_time = now
-
-                while any(p in buffer for p in ["。", "！", "？", "\n"]):
-                    positions = [
-                        buffer.find(p)
-                        for p in ["。", "！", "？", "\n"]
-                        if buffer.find(p) != -1
-                    ]
-                    if not positions:
-                        break
-                    end_pos = min(positions)
-                    sentence = buffer[: end_pos + 1].strip()
-                    if sentence:
-                        await update.message.reply_text(sentence)
-                        await asyncio.sleep(random.uniform(0.4, 1.2))
-                    buffer = buffer[end_pos + 1 :].strip()
-
-            if buffer.strip():
-                await update.message.reply_text(buffer.strip())
-
-        history.append({"role": "user", "content": user_text})
-        history.append({"role": "assistant", "content": assistant_message})
-        if len(history) > 20:
-            conversation_history[chat_id] = history[-20:]
-    except Exception as e:
-        logger.exception("Claude 调用失败")
-        await update.message.reply_text(f"出错了：{str(e)}")
-
-
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     conversation_history[chat_id] = []
-    await update.message.reply_text(
-        f"你的 Chat ID: {chat_id}\n"
-        "看屏指令：/screen on | /screen off | /screen | /look"
-    )
-
+    await update.message.reply_text(f"你的 Chat ID: {chat_id}")
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     conversation_history[chat_id] = []
     await update.message.reply_text("重新开始")
 
-
-async def screen_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
-    if chat_id not in ALLOWED_CHAT_IDS:
-        await update.message.reply_text(
-            f"未授权看屏，先把 Chat ID ({chat_id}) 填进 "
-            "Railway 的 ALLOWED_CHAT_IDS"
-        )
-        return
-
-    arg = context.args[0].lower() if context.args else "status"
-    if arg == "on":
-        screen_share_enabled[chat_id] = True
-        await update.message.reply_text("已开启看屏（你发消息时会带上最新一帧）")
-    elif arg == "off":
-        screen_share_enabled[chat_id] = False
-        await update.message.reply_text("已关闭看屏")
-    elif arg == "clear":
-        latest_screen.update({"data": None, "media_type": None, "ts": 0.0})
-        await update.message.reply_text("已清空缓存画面")
-    else:
-        state = "开启" if screen_share_enabled[chat_id] else "关闭"
-        if latest_screen["data"]:
-            age = time.time() - latest_screen["ts"]
-            fresh = "有效" if age <= SCREEN_MAX_AGE else "已过期"
-            await update.message.reply_text(
-                f"看屏状态：{state}\n最新画面：{age:.0f}秒前（{fresh}）"
-            )
-        else:
-            await update.message.reply_text(
-                f"看屏状态：{state}\n最新画面：暂无"
-            )
-
-
-async def look_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
-    image_tuple, age = get_fresh_screen(chat_id, force=True)
-    if not image_tuple:
-        await update.message.reply_text("没有可用的最新屏幕画面")
-        return
-    user_text = " ".join(context.args).strip() or "帮我看看屏幕"
-    note = (
-        f"[系统附注：以下是用户当前共享的手机屏幕截图，"
-        f"{age:.0f}秒前更新]"
-    )
-    await stream_reply(
-        update,
-        context,
-        user_text,
-        image_tuple=image_tuple,
-        image_note=note,
-    )
-
-
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if (
-        not update.message
-        or not update.message.from_user
-        or update.message.from_user.is_bot
-    ):
+    if update.message.from_user.is_bot:
         return
-
-    chat_id = update.effective_chat.id
+    
     user_msg = update.message.text
-    image_tuple, age = get_fresh_screen(chat_id, force=False)
-    note = (
-        f"[系统附注：以下是用户当前共享的手机屏幕截图，"
-        f"{age:.0f}秒前更新]"
-        if image_tuple
-        else ""
-    )
-    await stream_reply(
-        update,
-        context,
-        user_msg,
-        image_tuple=image_tuple,
-        image_note=note,
-    )
-
-
-async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if (
-        not update.message
-        or not update.message.from_user
-        or update.message.from_user.is_bot
-    ):
-        return
-
-    photo = update.message.photo[-1]
-    tg_file = await context.bot.get_file(photo.file_id)
-    img_bytes = bytes(await tg_file.download_as_bytearray())
-    media_type = detect_media_type(img_bytes) or "image/jpeg"
-    user_text = (update.message.caption or "").strip() or "看这张截图"
-
     chat_id = update.effective_chat.id
-    if chat_id in ALLOWED_CHAT_IDS:
-        latest_screen["data"] = img_bytes
-        latest_screen["media_type"] = media_type
-        latest_screen["ts"] = time.time()
-
-    await stream_reply(
-        update,
-        context,
-        user_text,
-        image_tuple=(img_bytes, media_type),
-        image_note="[系统附注：以下是用户直接发送的截图]",
-    )
-
-
-async def upload_screen_handler(request: web.Request) -> web.Response:
-    if not SCREEN_UPLOAD_TOKEN:
-        return web.Response(status=503, text="SCREEN_UPLOAD_TOKEN not set")
-
-    auth = request.headers.get("Authorization", "")
-    token_hdr = request.headers.get("X-Screen-Token", "")
-    expected = f"Bearer {SCREEN_UPLOAD_TOKEN}"
-    valid = hmac.compare_digest(auth, expected) or hmac.compare_digest(
-        token_hdr, SCREEN_UPLOAD_TOKEN
-    )
-    if not valid:
-        return web.Response(status=401, text="unauthorized")
-
-    raw = None
-    ct = (request.content_type or "").lower()
-    if ct.startswith("multipart/"):
-        reader = await request.multipart()
-        async for part in reader:
-            if part.filename or part.name in ("file", "image", "screen"):
-                chunks = []
-                total = 0
-                while True:
-                    chunk = await part.read_chunk(65536)
-                    if not chunk:
+    
+    last_reply_time[chat_id] = datetime.now()
+    
+    conversation_history[chat_id].append({"role": "user", "content": user_msg})
+    
+    if len(conversation_history[chat_id]) > 20:
+        conversation_history[chat_id] = conversation_history[chat_id][-20:]
+    
+    client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, base_url=API_BASE_URL)
+    
+    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+    
+    buffer = ""
+    assistant_message = ""
+    last_typing_time = asyncio.get_event_loop().time()
+    
+    try:
+        with client.messages.stream(
+            model="claude-opus-4-6",
+            system=WORLD_BOOK,
+            messages=conversation_history[chat_id],
+            max_tokens=4096
+        ) as stream:
+            for text in stream.text_stream:
+                buffer += text
+                assistant_message += text
+                
+                current_time = asyncio.get_event_loop().time()
+                if current_time - last_typing_time > 5:
+                    await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+                    last_typing_time = current_time
+                
+                while any(p in buffer for p in ['。', '！', '？', '\n']):
+                    positions = [buffer.find(p) for p in ['。', '！', '？', '\n'] if buffer.find(p) != -1]
+                    if not positions:
                         break
-                    total += len(chunk)
-                    if total > MAX_IMAGE_BYTES:
-                        return web.Response(status=413, text="image too large")
-                    chunks.append(chunk)
-                raw = b"".join(chunks)
-                break
-    else:
-        raw = await request.read()
+                    
+                    end_pos = min(positions)
+                    sentence = buffer[:end_pos + 1].strip()
+                    
+                    if sentence:
+                        await update.message.reply_text(sentence)
+                        await asyncio.sleep(random.uniform(0.4, 1.2))
+                    
+                    buffer = buffer[end_pos + 1:].strip()
+            
+            if buffer.strip():
+                await update.message.reply_text(buffer.strip())
+        
+        conversation_history[chat_id].append({"role": "assistant", "content": assistant_message})
+        
+    except Exception as e:
+        await update.message.reply_text(f"出错了：{str(e)}")
 
-    if not raw:
-        return web.Response(status=400, text="empty body")
-    if len(raw) > MAX_IMAGE_BYTES:
-        return web.Response(status=413, text="image too large")
-
-    media_type = detect_media_type(raw)
-    if not media_type:
-        return web.Response(status=415, text="unsupported image format")
-
-    latest_screen["data"] = raw
-    latest_screen["media_type"] = media_type
-    latest_screen["ts"] = time.time()
-    return web.json_response(
-        {"ok": True, "size": len(raw), "type": media_type}
-    )
-
-
-async def health_handler(request: web.Request) -> web.Response:
-    return web.Response(text="ok")
-
-
-async def main():
-    if not TELEGRAM_BOT_TOKEN or not ANTHROPIC_API_KEY:
-        raise RuntimeError("请先设置 TELEGRAM_BOT_TOKEN 和 ANTHROPIC_API_KEY")
-
-    if not ALLOWED_CHAT_IDS:
-        logger.warning("未设置 ALLOWED_CHAT_IDS，推送画面不会发给任何聊天")
-
-    tg_app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
-    tg_app.add_handler(CommandHandler("start", start_command))
-    tg_app.add_handler(CommandHandler("clear", clear_command))
-    tg_app.add_handler(CommandHandler("screen", screen_command))
-    tg_app.add_handler(CommandHandler("look", look_command))
-    tg_app.add_handler(MessageHandler(filters.PHOTO, handle_photo))
-    tg_app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
-    )
-
-    http_app = web.Application(client_max_size=MAX_IMAGE_BYTES + 1024 * 1024)
-    http_app.router.add_post("/screen", upload_screen_handler)
-    http_app.router.add_get("/health", health_handler)
-    http_app.router.add_get("/", health_handler)
-
-    runner = web.AppRunner(http_app)
-    await runner.setup()
-    port = int(os.environ.get("PORT", "8080"))
-    await web.TCPSite(runner, "0.0.0.0", port).start()
-    logger.info("HTTP 接收服务已启动，端口：%s", port)
-
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass
-
-    async with tg_app:
-        await tg_app.start()
-        await tg_app.updater.start_polling(drop_pending_updates=True)
-        logger.info("TG Bot 已启动")
-        await stop_event.wait()
-        await tg_app.updater.stop()
-        await tg_app.stop()
-
-    await runner.cleanup()
-
+def main():
+    app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+    
+    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("clear", clear_command))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    
+    print("Bot 启动中...")
+    app.run_polling()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()
