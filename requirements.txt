@@ -1,3 +1,4 @@
-python-telegram-bot
-anthropic
+python-telegram-bot>=21.0
+anthropic>=0.49.0
 pytz
+aiohttp>=3.9.0
